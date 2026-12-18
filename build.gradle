@@ -129,7 +129,7 @@ dependencies {
     testImplementation "org.hamcrest:hamcrest-library"
 
     // sanity checks
-    testImplementation "io.kestra.plugin:plugin-docker:1.8.6"
+    testImplementation "io.kestra.plugin:plugin-docker:1.10.0"
 }
 
 /**********************************************************************************************************************\
