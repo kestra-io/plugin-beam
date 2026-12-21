@@ -49,7 +49,7 @@ configurations.configureEach {
     resolutionStrategy.force "com.google.guava:guava:33.8.0-jre"
     // SEC-0370: snappy-java comes via flink-runtime, remove once Flink/Beam or the Kestra platform BOM ship >= 1.1.10.9.
     resolutionStrategy.force "org.xerial.snappy:snappy-java:1.1.10.12"
-    // SEC-0184/0233: wire-runtime still comes in through Beam/GCP libraries, remove once they ship patched versions.
+    // SEC-0184/0233: wire-schema-jvm is pulled by beam-sdks-java-extensions-protobuf, remove once it ships a patched version.
     resolutionStrategy.eachDependency { details ->
         if (details.requested.group == "com.squareup.wire") {
             details.useVersion("6.4.5")
@@ -60,7 +60,7 @@ configurations.configureEach {
     resolutionStrategy.dependencySubstitution {
         substitute module("org.lz4:lz4-java") using module("at.yawk.lz4:lz4-java:1.14.0") because "SEC-0140 lz4-java out-of-bounds vulnerabilities"
     }
-    // Cut 2: Beam's protobuf extension only uses apicurio for proto schema registry parsing; it drags icu4j, kotlin, wire and kaml (~19 MB).
+    // Beam's protobuf extension only uses apicurio for proto schema registry parsing; it drags icu4j, kotlin, wire and kaml (~19 MB).
     exclude group: "io.apicurio", module: "apicurio-registry-protobuf-schema-utilities"
     exclude group: "com.fasterxml.jackson.module", module: "jackson-module-scala_2.12"
     exclude group: "com.fasterxml.jackson.module", module: "jackson-module-scala_2.13"
@@ -208,8 +208,7 @@ shadowJar {
     mergeServiceFiles()
     zip64 true
 
-    // Cut 1: keep only linux x86_64 / aarch64 (glibc) natives, Kestra workers do not run on other platforms.
-    // META-INF/services is never touched here.
+    // Keep only linux x86_64 / aarch64 (glibc) natives, Kestra workers do not run on other platforms.
     exclude "META-INF/native/**/*.dll", "META-INF/native/**/*.dylib", "META-INF/native/**/*.jnilib"
     exclude "META-INF/native/*windows*", "META-INF/native/*osx*", "META-INF/native/*macos*", "META-INF/native/*kqueue*"
     exclude "org/xerial/snappy/native/AIX/**", "org/xerial/snappy/native/FreeBSD/**", "org/xerial/snappy/native/Mac/**",
@@ -222,8 +221,10 @@ shadowJar {
     exclude "net/jpountz/util/darwin/**", "net/jpountz/util/windows/**", "net/jpountz/util/linux/i386/**",
             "net/jpountz/util/linux/ppc64le/**", "net/jpountz/util/linux/riscv64/**", "net/jpountz/util/linux/s390x/**"
 
-    // Cut 4: shaded ZooKeeper and Curator are only loaded for Flink ZooKeeper HA, which this plugin does not support.
-    exclude "org/apache/flink/shaded/zookeeper3/**", "org/apache/flink/shaded/curator5/**"
+    // Shaded ZooKeeper and Curator are only loaded for Flink ZooKeeper HA, which this plugin does not support.
+    // Keep curator5's shaded Guava: non-HA Flink classes (CoLocationGroupImpl, JobExceptionsHandler) still call it.
+    exclude "org/apache/flink/shaded/zookeeper3/**"
+    exclude "org/apache/flink/shaded/curator5/org/**"
 }
 
 /**********************************************************************************************************************\
