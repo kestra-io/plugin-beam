@@ -221,8 +221,7 @@ shadowJar {
     exclude "net/jpountz/util/darwin/**", "net/jpountz/util/windows/**", "net/jpountz/util/linux/i386/**",
             "net/jpountz/util/linux/ppc64le/**", "net/jpountz/util/linux/riscv64/**", "net/jpountz/util/linux/s390x/**"
 
-    // Shaded ZooKeeper and Curator are only loaded for Flink ZooKeeper HA, which this plugin does not support.
-    // Keep curator5's shaded Guava: non-HA Flink classes (OneInputStreamTask, CoLocationGroupImpl, JobExceptionsHandler) still call it.
+    // Keep curator5's shaded Guava: core Flink classes (OneInputStreamTask) call it; only ZooKeeper HA needs the rest.
     exclude "org/apache/flink/shaded/zookeeper3/**"
     exclude "org/apache/flink/shaded/curator5/org/**"
 }
