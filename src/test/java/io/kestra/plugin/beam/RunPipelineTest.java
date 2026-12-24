@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
 
 import org.apache.beam.runners.dataflow.options.DataflowPipelineOptions;
 import org.apache.beam.runners.flink.FlinkPipelineOptions;
@@ -42,6 +43,7 @@ import jakarta.inject.Named;
 import jakarta.validation.Validator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -214,6 +216,47 @@ class RunPipelineTest {
     }
 
     @Test
+    void bootstrapFailureWithoutVenvSupportIsExplained() {
+        var failure = new RuntimeException("Python bootstrap failed with error 1, see logs");
+
+        var explained = RunPipeline.explainPythonFailure(failure, () -> false);
+
+        assertTrue(explained instanceof IllegalStateException);
+        assertTrue(explained.getMessage().contains("python3-venv"));
+        assertSame(failure, explained.getCause());
+    }
+
+    @Test
+    void missingPythonExecutableWithoutVenvSupportIsExplained() {
+        var failure = new RuntimeException("Unable to find a suitable Python executable");
+
+        var explained = RunPipeline.explainPythonFailure(failure, () -> false);
+
+        assertTrue(explained instanceof IllegalStateException);
+        assertTrue(explained.getMessage().contains("python3-venv"));
+        assertSame(failure, explained.getCause());
+    }
+
+    @Test
+    void bootstrapFailureWithVenvAvailableKeepsTheOriginalException() {
+        var failure = new RuntimeException("Python bootstrap failed with error 1, see logs");
+
+        assertSame(failure, RunPipeline.explainPythonFailure(failure, () -> true));
+    }
+
+    @Test
+    void unrelatedOrNullMessageFailuresAreNotExplainedAndDoNotCheckVenv() {
+        BooleanSupplier mustNotBeCalled = () -> {
+            throw new AssertionError("venv must not be checked for this failure");
+        };
+        var unrelated = new RuntimeException("pipeline exploded");
+        var nullMessage = new RuntimeException((String) null);
+
+        assertSame(unrelated, RunPipeline.explainPythonFailure(unrelated, mustNotBeCalled));
+        assertSame(nullMessage, RunPipeline.explainPythonFailure(nullMessage, mustNotBeCalled));
+    }
+
+    @Test
     void javaSdkUsesJavaFlinkOptionNames() throws Exception {
         var task = RunPipeline.builder()
             .id(IdUtils.create())
@@ -264,6 +307,35 @@ class RunPipelineTest {
 
         assertEquals("local[2]", options.getSparkMaster());
         assertEquals("/tmp/checkpoints", options.getCheckpointDir());
+    }
+
+    @Test
+    void javaSdkWithDirectRunnerIsRefused() throws Exception {
+        var task = RunPipeline.builder()
+            .id(IdUtils.create())
+            .type(RunPipeline.class.getName())
+            .sdk(Property.ofValue(BeamSDK.JAVA))
+            .beamRunner(Property.ofValue(BeamRunner.DIRECT))
+            .definition(Property.ofValue("pipeline:\n  type: chain\n  transforms:\n    - type: Create\n      config:\n        elements: [1, 2, 3]\n    - type: LogForTesting"))
+            .build();
+
+        var exception = assertThrows(IllegalArgumentException.class, () -> task.run(contextFor(task)));
+        assertTrue(exception.getMessage().contains("DIRECT"), exception.getMessage());
+        assertTrue(exception.getMessage().contains("sdk: PYTHON"), exception.getMessage());
+    }
+
+    @Test
+    void javaSdkWithDefaultRunnerIsRefused() throws Exception {
+        var task = RunPipeline.builder()
+            .id(IdUtils.create())
+            .type(RunPipeline.class.getName())
+            .sdk(Property.ofValue(BeamSDK.JAVA))
+            .definition(Property.ofValue("pipeline:\n  type: chain\n  transforms:\n    - type: Create\n      config:\n        elements: [1, 2, 3]\n    - type: LogForTesting"))
+            .build();
+
+        var exception = assertThrows(IllegalArgumentException.class, () -> task.run(contextFor(task)));
+        assertTrue(exception.getMessage().contains("DIRECT"), exception.getMessage());
+        assertTrue(exception.getMessage().contains("sdk: PYTHON"), exception.getMessage());
     }
 
     @Test
