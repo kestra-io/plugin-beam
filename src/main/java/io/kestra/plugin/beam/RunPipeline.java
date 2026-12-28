@@ -1,11 +1,13 @@
 package io.kestra.plugin.beam;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
@@ -57,7 +59,7 @@ import lombok.experimental.SuperBuilder;
         Runs an Apache Beam pipeline with strict separation between SDK, runner, and execution mode.
 
         ### Supported SDKs
-        - **JAVA**: Executes directly using the chosen runner (Flink, Spark, etc.).
+        - **JAVA**: Executes directly using the chosen runner (Flink, Spark or Dataflow).
         - **PYTHON**: Runs via the Beam YAML framework or as a portable pipeline.
 
         ### Execution Modes & Containers Topology
@@ -153,6 +155,8 @@ import lombok.experimental.SuperBuilder;
 public class RunPipeline extends AbstractExecScript implements io.kestra.core.models.tasks.RunnableTask<ScriptOutput> {
 
     private static final String DEFAULT_IMAGE = "apache/beam_python3.11_sdk:latest";
+    private static final String JAVA_DIRECT_UNSUPPORTED = "`sdk: JAVA` cannot be used with `beamRunner: DIRECT`: Beam expands the YAML definition into Python-backed transforms, and these can't run on the Java DirectRunner. Use `sdk: PYTHON`.";
+    private static final String PYTHON_VENV_REQUIRED = "The Java SDK needs Python 3 with `venv` support on the Kestra worker: Beam starts a Python service to read the YAML definition, and its virtual environment could not be created. On Debian and Ubuntu, install `python3-venv` on the worker, or use `sdk: PYTHON`.";
 
     private enum ExecutionMode {
         JAVA_CLASSIC,
@@ -173,7 +177,7 @@ public class RunPipeline extends AbstractExecScript implements io.kestra.core.mo
         description = """
             Determines the execution environment.
             - **PYTHON**: Uses the Beam Python SDK. Supports Beam YAML pipelines. Requires a portable runner (like Flink or Spark) for distributed execution.
-            - **JAVA**: Uses the Beam Java SDK. Executes JAR-based pipelines.
+            - **JAVA**: Uses the Beam Java SDK, in the Kestra worker process. Beam reads the YAML definition through a Python service, so the worker needs Python 3 with `venv` support (`python3-venv` on Debian and Ubuntu) and access to PyPI on the first run. Not supported with `beamRunner: DIRECT`.
             """
     )
     @NotNull
@@ -185,7 +189,7 @@ public class RunPipeline extends AbstractExecScript implements io.kestra.core.mo
         title = "Beam runner to execute the job",
         description = """
             The execution engine that will run your pipeline.
-            - **DIRECT**: Runs the pipeline locally inside the Kestra task container. Best for development or small datasets.
+            - **DIRECT**: Runs the pipeline locally inside the Kestra task container. Best for development or small datasets. Requires `sdk: PYTHON`.
             - **FLINK / SPARK / DATAFLOW**: Distributed runners. For Python, these require a JobServer (Portable mode) to bridge the Python code with the Java-based execution engine
             """
     )
@@ -242,7 +246,7 @@ public class RunPipeline extends AbstractExecScript implements io.kestra.core.mo
         ExecutionMode mode = resolveExecutionMode(sdk, runner);
         Map<String, String> opts = runContext.render(this.options).asMap(String.class, String.class);
 
-        validateConfiguration(mode, opts);
+        validateConfiguration(mode, runner, opts);
 
         String yaml = loadDefinition(runContext);
         RunnerConfigHolder cfg = resolveRunnerOptions(runContext, runner);
@@ -282,7 +286,11 @@ public class RunPipeline extends AbstractExecScript implements io.kestra.core.mo
         return ExecutionMode.PYTHON_PORTABLE;
     }
 
-    private void validateConfiguration(ExecutionMode mode, Map<String, String> opts) {
+    private void validateConfiguration(ExecutionMode mode, BeamRunner runner, Map<String, String> opts) {
+        if (mode == ExecutionMode.JAVA_CLASSIC && runner == BeamRunner.DIRECT) {
+            throw new IllegalArgumentException(JAVA_DIRECT_UNSUPPORTED);
+        }
+
         boolean hasEnv = opts.containsKey("environment_type");
 
         if (mode == ExecutionMode.PYTHON_PORTABLE && !hasEnv) {
@@ -308,13 +316,49 @@ public class RunPipeline extends AbstractExecScript implements io.kestra.core.mo
         po.setRunner(resolveRunnerClass(runner));
 
         Pipeline p = Pipeline.create(po);
-        p.apply("yaml", YamlTransform.source(yaml));
+        try {
+            p.apply("yaml", YamlTransform.source(yaml));
+        } catch (RuntimeException e) {
+            throw explainPythonFailure(e, RunPipeline::canCreatePythonVenv);
+        }
 
         PipelineResult result = p.run();
         result.waitUntilFinish();
 
         publishMetrics(runContext, result.metrics().queryMetrics(MetricsFilter.builder().build()));
         return ScriptOutput.builder().exitCode(0).build();
+    }
+
+    // Returns the failure itself unless it is Beam's Python bootstrap error and the worker cannot create a venv.
+    static RuntimeException explainPythonFailure(RuntimeException failure, BooleanSupplier canCreateVenv) {
+        String message = failure.getMessage();
+        if (message == null
+            || !(message.startsWith("Python bootstrap failed") || message.startsWith("Unable to find a suitable Python executable"))) {
+            return failure;
+        }
+        if (canCreateVenv.getAsBoolean()) {
+            return failure;
+        }
+        return new IllegalStateException(PYTHON_VENV_REQUIRED, failure);
+    }
+
+    // Debian and Ubuntu ship `venv` without `ensurepip` until python3-venv is installed.
+    private static boolean canCreatePythonVenv() {
+        for (String python : List.of("python3", "python")) {
+            try {
+                var process = new ProcessBuilder(python, "-c", "import ensurepip, venv")
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start();
+                return process.waitFor() == 0;
+            } catch (IOException e) {
+                // this executable does not start, try the next one
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return true;
+            }
+        }
+        return false;
     }
 
     // No shell on this path: values are passed to Beam as they are.
